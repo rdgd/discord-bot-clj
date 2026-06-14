@@ -3,9 +3,11 @@
             [clojure.tools.logging :as log]
             [discord-bot.clients.discord.rate-limit :as rl]
             [gniazdo.core :as ws])
-  (:import [java.util.concurrent.locks ReentrantLock]))
+  (:import [java.net URI]
+           [java.util.concurrent.locks ReentrantLock]
+           [org.eclipse.jetty.websocket.client WebSocketClient]))
 
-(declare open!)
+(declare open! force-reconnect!)
 
 (defn new-connection
   "Creates a fresh connection map holding all mutable state for one bot.
@@ -18,6 +20,7 @@
    :handlers          handlers
    :intents           intents
    :ws-conn           (atom nil)
+   :ws-client         (atom nil)
    :session           (atom nil)
    :server-state      (atom {})
    :heartbeat-timer   (atom nil)
@@ -173,8 +176,21 @@
             (loop []
               (Thread/sleep interval)
               (when @(:ws-conn conn)
-                (call-heartbeat conn)
-                (recur))))))
+                ;; A send on a half-open socket throws; without this guard the
+                ;; exception escapes and the heartbeat thread dies silently,
+                ;; losing our fastest dead-connection signal. Force a rebuild
+                ;; instead and let this loop end (the new connection starts a
+                ;; fresh heartbeat).
+                (let [continue?
+                      (try
+                        (call-heartbeat conn)
+                        true
+                        (catch InterruptedException _ false)
+                        (catch Throwable t
+                          (log/warn t "Heartbeat send failed; forcing reconnect")
+                          (force-reconnect! conn true)
+                          false))]
+                  (when continue? (recur))))))))
 
 (defn handle-presence-update
   [conn data]
@@ -289,6 +305,40 @@
   [close-code]
   (not (#{4004 4010 4011 4012 4013 4014} close-code)))
 
+(def ^:private connect-timeout-ms
+  "Cap on how long a single ws/connect may block establishing a socket, so a
+  reconnect attempt can never hang forever on a dead network path."
+  15000)
+
+(def ^:private max-idle-timeout-ms
+  "Idle timeout on the Jetty client. If no bytes arrive for this long, Jetty
+  closes the socket and fires on-close, which drives reconnect. This is what
+  detects a silently dropped (half-open) connection — kept below the watchdog
+  threshold so Jetty recovers first. Discord's heartbeat traffic (~41s) keeps
+  a healthy connection well under this."
+  60000)
+
+(defn- new-ws-client
+  "Builds and starts a Jetty WebSocketClient with connect and idle timeouts."
+  ^WebSocketClient [ws-url]
+  (doto (ws/client (URI. ^String ws-url))
+    (.setConnectTimeout connect-timeout-ms)
+    (.setMaxIdleTimeout max-idle-timeout-ms)
+    (.start)))
+
+(defn- ensure-client!
+  "Returns a running WebSocketClient for this conn, reused across reconnects so
+  Jetty's idle-timeout machinery survives reconnection. Rebuilds it if absent
+  or no longer running. Caller must hold lifecycle-lock."
+  ^WebSocketClient [conn]
+  (let [c @(:ws-client conn)]
+    (if (and c (.isRunning ^WebSocketClient c))
+      c
+      (let [nc (new-ws-client (get-in conn [:config :ws-url]))]
+        (when c (future (try (.stop ^WebSocketClient c) (catch Throwable _))))
+        (reset! (:ws-client conn) nc)
+        nc))))
+
 (def ^:private watchdog-interval-ms 15000)
 (def ^:private watchdog-stale-threshold-ms 90000)
 
@@ -304,7 +354,11 @@
                       (when (> elapsed watchdog-stale-threshold-ms)
                         (log/warn "Watchdog: no Discord traffic in" elapsed "ms, forcing reconnect")
                         (reset! (:last-message-at conn) (System/currentTimeMillis))
-                        (trigger-reconnect conn :resume))))
+                        ;; Rebuild directly rather than via trigger-reconnect: a
+                        ;; graceful close on a half-open socket never completes,
+                        ;; so on-close (which would drive the rebuild) may never
+                        ;; fire. force-reconnect! opens a fresh connection itself.
+                        (force-reconnect! conn true))))
                   (catch InterruptedException _ (throw (InterruptedException.)))
                   (catch Throwable t (log/error t "Watchdog loop error")))
                 (recur))))))
@@ -326,6 +380,7 @@
      (:ws-conn conn)
      (ws/connect
        ws-url
+       :client (ensure-client! conn)
        :on-connect (fn [& _]
                      @ready
                      (on-connect conn resume?))
@@ -339,14 +394,36 @@
              (let [intent @(:reconnect-intent conn)]
                (log/info "on-close reconnect-intent:" intent)
                (reset-state! conn)
-               (case intent
-                 :stop     nil
-                 :resume   (open! conn true)
-                 :identify (open! conn false)
-                 :auto     (when (reconnect? code) (open! conn true)))))))
+               (try
+                 (case intent
+                   :stop     nil
+                   :resume   (open! conn true)
+                   :identify (open! conn false)
+                   :auto     (when (reconnect? code) (open! conn true)))
+                 (catch Throwable t
+                   (log/error t "on-close: reconnect failed; watchdog will retry")))))))
        :on-error #(on-error conn %)
        :on-receive #(handle-message conn %)))
     (deliver ready true)))
+
+(defn- force-reconnect!
+  "Rebuilds the connection without waiting for a graceful close to fire
+  on-close. Used by the watchdog and on heartbeat send failure, where the
+  socket may be half-open and a graceful close would never complete. Drops the
+  old socket (closing it best-effort on another thread) and opens a fresh
+  connection directly. open! bumps the generation, so if the old socket's
+  on-close ever does fire it is recognized as superseded and ignored."
+  [conn resume?]
+  (with-lifecycle-lock conn
+    (when-let [old @(:ws-conn conn)]
+      (reset! (:ws-conn conn) nil)
+      (future (try (ws/close old)
+                   (catch Throwable t
+                     (log/warn t "force-reconnect: closing old socket threw")))))
+    (try
+      (open! conn resume?)
+      (catch Throwable t
+        (log/error t "force-reconnect: open! failed; will retry on next tick")))))
 
 (defn start!
   "Opens a WebSocket connection to Discord for the given connection map.
@@ -374,4 +451,8 @@
   (when-let [wd @(:watchdog-timer conn)]
     (future-cancel wd)
     (reset! (:watchdog-timer conn) nil))
-  (close-connection conn))
+  (close-connection conn)
+  (when-let [client @(:ws-client conn)]
+    (reset! (:ws-client conn) nil)
+    (future (try (.stop ^WebSocketClient client)
+                 (catch Throwable t (log/warn t "stop!: client stop threw"))))))
