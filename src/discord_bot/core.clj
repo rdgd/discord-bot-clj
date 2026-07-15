@@ -271,6 +271,12 @@
   ([channel-id message-ids] (bulk-delete-messages (current-conn) channel-id message-ids))
   ([conn channel-id message-ids] (http/bulk-delete-messages conn channel-id message-ids)))
 
+(defn crosspost-message
+  "Crosspost a message in an Announcement Channel to following channels.
+  channel-id and message-id are string snowflakes. Returns a message map."
+  ([channel-id message-id] (crosspost-message (current-conn) channel-id message-id))
+  ([conn channel-id message-id] (http/crosspost-message conn channel-id message-id)))
+
 ; Threads
 
 (defn start-thread-from-message

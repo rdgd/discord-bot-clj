@@ -98,7 +98,7 @@ Every API function supports both arities. Inside event handlers the library does
 ### REST API
 
 Messages:
-`get-channel-message`, `get-channel-messages`, `send-channel-message`, `edit-message`, `delete-message`, `bulk-delete-messages`
+`get-channel-message`, `get-channel-messages`, `send-channel-message`, `edit-message`, `delete-message`, `bulk-delete-messages`, `crosspost-message`
 
 Channels:
 `get-channel`, `get-channels`, `create-channel`, `modify-channel`, `delete-channel`
