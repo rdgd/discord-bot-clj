@@ -391,6 +391,14 @@
   ([conn channel-id message-id emoji query-params]
    (http/get-reactions conn channel-id message-id emoji query-params)))
 
+(defn delete-all-reactions
+  "Deletes all reactions on a message. channel-id and message-id,
+  are string snowflakes. Returns :ok on success."
+  ([channel-id message-id]
+   (delete-all-reactions (current-conn) channel-id message-id))
+  ([conn channel-id message-id]
+   (http/delete-all-reactions conn channel-id message-id)))
+
 ; Guilds
 
 (defn get-guild
