@@ -72,6 +72,10 @@
                          :path   (str "channels/" channel-id "/messages/bulk-delete")
                          :body   {:messages message-ids}}))
 
+(defn crosspost-message [conn channel-id message-id]
+  (api/api-request conn {:method :post
+                         :path   (str "channels/" channel-id "/messages/" message-id "/crosspost")}))
+
 ; Threads
 (defn start-thread-from-message [conn channel-id message-id params]
   (api/api-request conn {:method :post
