@@ -146,6 +146,10 @@
                          :path         (str "channels/" channel-id "/messages/" message-id "/reactions/" emoji)
                          :query-params query-params}))
 
+(defn delete-all-reactions [conn channel-id message-id]
+  (api/api-request conn {:method :delete
+                         :path   (str "channels/" channel-id "/messages/" message-id "/reactions")}))
+
 ; Guilds
 (defn get-guild [conn guild-id]
   (api/api-request conn {:method :get

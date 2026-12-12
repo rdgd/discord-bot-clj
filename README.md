@@ -116,7 +116,7 @@ Roles:
 `get-guild-roles`, `create-guild-role`, `modify-guild-role`, `delete-guild-role`
 
 Reactions:
-`create-reaction`, `delete-own-reaction`, `delete-user-reaction`, `get-reactions`
+`create-reaction`, `delete-own-reaction`, `delete-user-reaction`, `get-reactions`, `delete-all-reactions`
 
 Interactions:
 `register-global-command`, `register-guild-command`, `list-global-commands`, `list-guild-commands`, `delete-global-command`, `delete-guild-command`, `bulk-overwrite-global-commands`, `bulk-overwrite-guild-commands`, `respond-to-interaction`, `create-followup-message`, `edit-original-response`, `delete-original-response`
