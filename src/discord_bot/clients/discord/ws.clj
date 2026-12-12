@@ -404,7 +404,14 @@
                    :auto     (when (reconnect? code) (open! conn true)))
                  (catch Throwable t
                    (log/error t "on-close: reconnect failed; watchdog will retry")))))))
-       :on-error #(on-error conn %)
+       ;; A superseded socket (e.g. the half-open one force-reconnect!
+       ;; abandoned) can still error later, typically on idle timeout. Acting
+       ;; on that would tear down the healthy current connection.
+       :on-error (fn [e]
+                   (if (= my-gen @(:generation conn))
+                     (on-error conn e)
+                     (log/info "on-error for superseded connection (gen" my-gen
+                               "current" @(:generation conn) "); ignoring:" e)))
        :on-receive #(handle-message conn %)))
     (deliver ready true)))
 
