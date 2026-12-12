@@ -12,7 +12,9 @@
                   (cond-> {:method  method
                            :url     (str (:url config) path)
                            :headers (mk-headers config)
-                           :as      :json}
+                           ;; strict: lazy parsing can outlive the response
+                           ;; stream on large arrays (issue #4)
+                           :as      :json-strict}
                     body         (assoc :content-type :json :form-params body)
                     query-params (assoc :query-params query-params)))]
     (or (:body response) :ok)))

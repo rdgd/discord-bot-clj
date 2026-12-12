@@ -188,7 +188,9 @@
                         (catch InterruptedException _ false)
                         (catch Throwable t
                           (log/warn t "Heartbeat send failed; forcing reconnect")
-                          (force-reconnect! conn true)
+                          ;; Off this thread: open! cancels the heartbeat
+                          ;; future, which would interrupt us mid-connect.
+                          (future (force-reconnect! conn true))
                           false))]
                   (when continue? (recur))))))))
 

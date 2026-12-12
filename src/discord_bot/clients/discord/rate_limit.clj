@@ -1,5 +1,6 @@
 (ns discord-bot.clients.discord.rate-limit
-  (:require [clj-http.client :as http]
+  (:require [cheshire.core :as json]
+            [clj-http.client :as http]
             [clojure.tools.logging :as log]
             [clojure.string :as cs]))
 
@@ -52,7 +53,12 @@
 
 (defn- handle-429! [state response]
   (let [retry-after (or (parse-header (:headers response) "retry-after") 1.0)
-        global?     (get-in response [:body :global])]
+        ;; clj-http only JSON-decodes successful responses; a 429 body
+        ;; arrives as a string.
+        body        (:body response)
+        global?     (:global (if (string? body)
+                               (try (json/parse-string body true) (catch Exception _ nil))
+                               body))]
     (when global?
       (swap! state assoc :global-reset-at (+ (now-seconds) retry-after)))
     (log/warn "Rate limited (429). Retry after" retry-after "seconds. Global?" global?)
